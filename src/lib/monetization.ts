@@ -1,8 +1,5 @@
 import { z } from 'zod'
 import { api, safeLink, type City, type Place } from './api'
-import { citySyncResultSchema, type CitySyncResult } from './sync'
-
-export { citySyncResultSchema, type CitySyncResult }
 
 const PROTECTED_CATEGORIES = new Set(['rumah-sakit', 'layanan-publik'])
 
@@ -185,28 +182,4 @@ export async function submitSelfServeOrder(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   })
-}
-
-const inflightCitySync = new Map<string, Promise<CitySyncResult>>()
-
-export function syncCityFromPublicApi(
-  citySlug: string,
-  timeoutMs = 40000,
-): Promise<CitySyncResult> {
-  const existing = inflightCitySync.get(citySlug)
-  if (existing) return existing
-
-  const request = api(
-    `/sync/city/${encodeURIComponent(citySlug)}`,
-    citySyncResultSchema,
-    {
-      method: 'POST',
-      signal: AbortSignal.timeout(timeoutMs),
-    },
-  ).finally(() => {
-    inflightCitySync.delete(citySlug)
-  })
-
-  inflightCitySync.set(citySlug, request)
-  return request
 }

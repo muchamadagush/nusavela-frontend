@@ -1,9 +1,16 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
-import { api, seo } from '../lib/api'
+import { api, API_BASE, cities, seo, type City } from '../lib/api'
 import { formatDateTimeId } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import {
+  adminSyncStatusSchema,
+  citySyncResultSchema,
+  evaluateCitySyncResult,
+  formatCitySyncError,
+  type AdminSyncStatus,
+} from '../lib/sync'
 
 const userProfileSchema = z.object({
   id: z.string(),
@@ -64,11 +71,15 @@ function AdminPortal() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null)
   const [authMode, setAuthMode] = useState<'login' | 'setup'>('login')
   const [activeTab, setActiveTab] = useState<
-    'submissions' | 'sponsorship' | 'curation' | 'users'
+    'submissions' | 'sponsorship' | 'curation' | 'sync' | 'users'
   >('submissions')
   const [pending, setPending] = useState<z.infer<typeof submissionItemSchema>[]>([])
   const [analytics, setAnalytics] = useState<z.infer<typeof analyticsItemSchema>[]>([])
   const [usersList, setUsersList] = useState<UserProfile[]>([])
+  const [syncStatus, setSyncStatus] = useState<AdminSyncStatus | null>(null)
+  const [allCities, setAllCities] = useState<City[]>([])
+  const [selectedCitySlug, setSelectedCitySlug] = useState('')
+  const [syncBusySlug, setSyncBusySlug] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -104,7 +115,7 @@ function AdminPortal() {
     setBusy(true)
     setError('')
     try {
-      const [subs, clicks, usr] = await Promise.all([
+      const [subs, clicks, usr, syncInfo, cityList] = await Promise.all([
         api('/admin/submissions', submissionItemSchema.array(), {
           headers: authHeaders(activeToken),
         }),
@@ -114,10 +125,19 @@ function AdminPortal() {
         api('/admin/users', userProfileSchema.array(), {
           headers: authHeaders(activeToken),
         }).catch(() => []),
+        api('/admin/sync/status', adminSyncStatusSchema, {
+          headers: authHeaders(activeToken),
+        }).catch(() => null),
+        cities().catch(() => []),
       ])
       setPending(subs)
       setAnalytics(clicks)
       setUsersList(usr)
+      setSyncStatus(syncInfo)
+      setAllCities(cityList)
+      setSelectedCitySlug(
+        prev => prev || syncInfo?.next_queue[0]?.slug || cityList[0]?.slug || '',
+      )
     } catch {
       setError('Sesi berakhir atau tidak valid. Silakan login kembali.')
       handleLogout()
@@ -194,6 +214,7 @@ function AdminPortal() {
     setPending([])
     setAnalytics([])
     setUsersList([])
+    setSyncStatus(null)
     try {
       sessionStorage.removeItem(SESSION_STORAGE_KEY)
     } catch {
@@ -335,6 +356,37 @@ function AdminPortal() {
       setError('Gagal menambahkan kontak darurat. Pastikan URL sumber menggunakan HTTPS.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function handleManualCitySync(targetSlug: string) {
+    const slug = targetSlug.trim()
+    if (!slug) return
+    const cityName = allCities.find(c => c.slug === slug)?.name ?? slug
+    setSyncBusySlug(slug)
+    setError('')
+    setMessage('')
+    try {
+      const res = await api(
+        `/admin/sync/city/${encodeURIComponent(slug)}`,
+        citySyncResultSchema,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          signal: AbortSignal.timeout(55000),
+        },
+      )
+      const feedback = evaluateCitySyncResult(res, cityName, tx)
+      if (feedback.tone === 'warning') {
+        setError(feedback.text)
+      } else {
+        setMessage(feedback.text)
+      }
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setError(formatCitySyncError(err, cityName, cityName, API_BASE, tx))
+    } finally {
+      setSyncBusySlug('')
     }
   }
 
@@ -488,6 +540,13 @@ function AdminPortal() {
           onClick={() => setActiveTab('curation')}
         >
           🚑 Kurasi Kontak Darurat
+        </button>
+        <button
+          type="button"
+          className={`pill ${activeTab === 'sync' ? 'active' : ''}`}
+          onClick={() => setActiveTab('sync')}
+        >
+          🔄 Sinkronisasi Kota
         </button>
         <button
           type="button"
@@ -683,6 +742,142 @@ function AdminPortal() {
             </div>
           </form>
         </section>
+      )}
+
+      {activeTab === 'sync' && (
+        <div className="bento">
+          <section className="panel">
+            <h2>Sinkronisasi Multi-Sumber (Manual Operator)</h2>
+            <p className="muted" style={{ marginBottom: '12px' }}>
+              Menggabungkan OpenStreetMap (Overpass & Nominatim), Wikidata SPARQL, Wikipedia
+              Geosearch, dan Photon secara terpusat tanpa ekspos ke pengunjung publik.
+            </p>
+            <div className="row" style={{ marginBottom: '16px', flexWrap: 'wrap' }}>
+              <span className="badge verified">
+                Auto-Sync 5 Menit:{' '}
+                {syncStatus?.auto_sync_enabled ? 'Aktif (Round-Robin)' : 'Nonaktif'}
+              </span>
+              {syncStatus && (
+                <>
+                  <span className="badge">
+                    Tersinkron: {syncStatus.summary.synced_cities}/
+                    {syncStatus.summary.total_cities} Kota
+                  </span>
+                  <span className="badge mono">
+                    Putaran (sync_count): min {syncStatus.summary.min_sync_count} · max{' '}
+                    {syncStatus.summary.max_sync_count}
+                  </span>
+                  <span className="badge">
+                    Belum Tersinkron: {syncStatus.summary.never_synced_cities} · Gagal:{' '}
+                    {syncStatus.summary.failed_cities}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <form
+              onSubmit={e => {
+                e.preventDefault()
+                void handleManualCitySync(selectedCitySlug)
+              }}
+            >
+              <label>
+                Pilih Kabupaten / Kota ({allCities.length} wilayah)
+                <select
+                  value={selectedCitySlug}
+                  onChange={e => setSelectedCitySlug(e.target.value)}
+                  disabled={Boolean(syncBusySlug)}
+                >
+                  {allCities.map(c => (
+                    <option key={c.slug} value={c.slug}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button disabled={Boolean(syncBusySlug) || !selectedCitySlug}>
+                {syncBusySlug
+                  ? `Menyinkronkan ${syncBusySlug}…`
+                  : '🔄 Sync Manual Kota Sekarang'}
+              </button>
+            </form>
+          </section>
+
+          <section className="panel">
+            <h2>Antrean Putaran Berikutnya (Auto-Sync 5 Menit)</h2>
+            {!syncStatus?.next_queue.length ? (
+              <p className="muted">Memuat antrean sinkronisasi kota…</p>
+            ) : (
+              <ul>
+                {syncStatus.next_queue.slice(0, 12).map(c => (
+                  <li
+                    key={c.id}
+                    className="row"
+                    style={{ justifyContent: 'space-between', marginBottom: '10px' }}
+                  >
+                    <div>
+                      <strong>{c.name}</strong>{' '}
+                      <span className="badge mono">sync: {c.sync_count}</span>{' '}
+                      <span className="muted" style={{ fontSize: '13px' }}>
+                        {c.active_places} tempat aktif
+                        {c.last_synced_at
+                          ? ` · ${formatDateTimeId(c.last_synced_at)}`
+                          : ' · Belum pernah'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="button-outline button-sm"
+                      disabled={Boolean(syncBusySlug)}
+                      onClick={() => void handleManualCitySync(c.slug)}
+                    >
+                      {syncBusySlug === c.slug ? 'Proses…' : 'Sync'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="panel wide">
+            <h2>Riwayat Sinkronisasi Terbaru</h2>
+            {!syncStatus?.recent_synced.length ? (
+              <p className="muted">
+                Belum ada riwayat sinkronisasi. Worker otomatis akan memproses kota pertama
+                setiap 5 menit atau klik Sync Manual di atas.
+              </p>
+            ) : (
+              <ul>
+                {syncStatus.recent_synced.map(c => (
+                  <li
+                    key={c.id}
+                    className="row"
+                    style={{ justifyContent: 'space-between', marginBottom: '8px' }}
+                  >
+                    <div>
+                      <strong>{c.name}</strong>{' '}
+                      <span className="badge mono">putaran #{c.sync_count}</span>{' '}
+                      <span className="badge">{c.last_sync_status || 'unknown'}</span>{' '}
+                      <span className="muted" style={{ fontSize: '13px' }}>
+                        {c.active_places} tempat ·{' '}
+                        {c.last_synced_at ? formatDateTimeId(c.last_synced_at) : '-'}
+                        {c.last_sync_error ? ` · Error: ${c.last_sync_error}` : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="button-outline button-sm"
+                      disabled={Boolean(syncBusySlug)}
+                      onClick={() => void handleManualCitySync(c.slug)}
+                    >
+                      {syncBusySlug === c.slug ? 'Proses…' : 'Sync Ulang'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
       )}
 
       {activeTab === 'users' && (

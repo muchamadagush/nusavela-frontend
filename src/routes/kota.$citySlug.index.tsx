@@ -1,14 +1,7 @@
-import { createFileRoute, Link, useRouter } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
-import { api, API_BASE, categories, city, cacheHeaders, seo, placeSchema } from '../lib/api'
+import { createFileRoute, Link } from '@tanstack/react-router'
+import { api, categories, city, cacheHeaders, seo, placeSchema } from '../lib/api'
 import { formatTimezoneLabel } from '../lib/format'
 import { localizeCategoryName, localizeCityName, useI18n } from '../lib/i18n'
-import { syncCityFromPublicApi } from '../lib/monetization'
-import {
-  evaluateCitySyncResult,
-  formatCitySyncError,
-  type SyncFeedback,
-} from '../lib/sync'
 import {
   CATEGORY_META,
   getCityRegion,
@@ -63,12 +56,6 @@ export const Route = createFileRoute('/kota/$citySlug/')({
         ).catch(() => null),
       ])
 
-    const needsAutoSync =
-      tourismRaw !== null &&
-      tourismRaw.length === 0 &&
-      hospitalsRaw !== null &&
-      hospitalsRaw.length === 0
-
     const tourism =
       tourismRaw && tourismRaw.length > 0
         ? tourismRaw
@@ -92,7 +79,6 @@ export const Route = createFileRoute('/kota/$citySlug/')({
       events,
       tourism,
       hospitals,
-      needsAutoSync,
     }
   },
   headers: cacheHeaders,
@@ -110,70 +96,10 @@ export const Route = createFileRoute('/kota/$citySlug/')({
 
 function Dashboard() {
   const { locale, tx } = useI18n()
-  const router = useRouter()
   const d = Route.useLoaderData()
   const region = getCityRegion(d.city)
   const province = getProvinceName(d.city, locale)
   const displayCityName = localizeCityName(d.city.name, locale)
-
-  const [syncBusy, setSyncBusy] = useState(false)
-  const [syncFeedback, setSyncFeedback] = useState<SyncFeedback | null>(null)
-  const autoSyncedSlugsRef = useRef<Set<string>>(new Set())
-
-  useEffect(() => {
-    setSyncFeedback(null)
-  }, [d.city.slug])
-
-  useEffect(() => {
-    if (!d.needsAutoSync || autoSyncedSlugsRef.current.has(d.city.slug)) return
-    autoSyncedSlugsRef.current.add(d.city.slug)
-    let cancelled = false
-    setSyncBusy(true)
-    syncCityFromPublicApi(d.city.slug)
-      .then(res => {
-        if (cancelled) return
-        const feedback = evaluateCitySyncResult(res, displayCityName, tx)
-        setSyncFeedback(feedback)
-        if (feedback.shouldInvalidate) {
-          void router.invalidate()
-        }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setSyncFeedback({
-          tone: 'error',
-          shouldInvalidate: false,
-          text: formatCitySyncError(err, d.city.name, displayCityName, API_BASE, tx),
-        })
-      })
-      .finally(() => {
-        if (!cancelled) setSyncBusy(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [d.city.slug, d.city.name, d.needsAutoSync, displayCityName, router, tx])
-
-  async function handleManualSync() {
-    setSyncBusy(true)
-    setSyncFeedback(null)
-    try {
-      const res = await syncCityFromPublicApi(d.city.slug)
-      const feedback = evaluateCitySyncResult(res, displayCityName, tx)
-      setSyncFeedback(feedback)
-      if (feedback.shouldInvalidate) {
-        await router.invalidate()
-      }
-    } catch (err: unknown) {
-      setSyncFeedback({
-        tone: 'error',
-        shouldInvalidate: false,
-        text: formatCitySyncError(err, d.city.name, displayCityName, API_BASE, tx),
-      })
-    } finally {
-      setSyncBusy(false)
-    }
-  }
 
   return (
     <main id="main">
@@ -194,19 +120,6 @@ function Dashboard() {
             <span className="badge mono">
               {tx('Zona Waktu:', 'Time Zone:')} {formatTimezoneLabel(d.city.timezone)}
             </span>
-            <button
-              type="button"
-              onClick={handleManualSync}
-              disabled={syncBusy}
-              className="button hero-cta-secondary button-sm"
-            >
-              {syncBusy
-                ? tx('🔄 Menyinkronkan API Publik…', '🔄 Syncing Public API…')
-                : tx(
-                    '🔄 Sync Data Kota (Overpass + Wiki)',
-                    '🔄 Sync City POIs (Overpass + Wiki)',
-                  )}
-            </button>
           </div>
         </div>
 
@@ -227,21 +140,6 @@ function Dashboard() {
           {d.city.tier === 1 && (
             <span>
               ✦ {tx('Kota Prioritas Nasional', 'National Priority Destination')}
-            </span>
-          )}
-          {syncFeedback && (
-            <span
-              role={syncFeedback.tone === 'error' ? 'alert' : 'status'}
-              style={{
-                color:
-                  syncFeedback.tone === 'error'
-                    ? '#FCA5A5'
-                    : syncFeedback.tone === 'warning'
-                      ? '#FDE68A'
-                      : '#A7F3D0',
-              }}
-            >
-              {syncFeedback.text}
             </span>
           )}
         </div>
