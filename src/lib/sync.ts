@@ -63,16 +63,19 @@ export function evaluateCitySyncResult(
   }
 }
 
-function extractHttpStatus(err: unknown): number | undefined {
-  if (
-    typeof err === 'object' &&
-    err !== null &&
-    'status' in err &&
-    typeof (err as { status: unknown }).status === 'number'
-  ) {
-    return (err as { status: number }).status
+function extractHttpError(err: unknown): { status?: number; code?: string } {
+  if (typeof err === 'object' && err !== null) {
+    const status =
+      'status' in err && typeof (err as { status: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : undefined
+    const code =
+      'code' in err && typeof (err as { code: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : undefined
+    return { status, code }
   }
-  return undefined
+  return {}
 }
 
 export function formatCitySyncError(
@@ -95,7 +98,7 @@ export function formatCitySyncError(
     )
   }
 
-  const status = extractHttpStatus(err)
+  const { status, code } = extractHttpError(err)
   if (status === 404) {
     return tx(
       `Data kota "${cityName}" belum terdaftar di database backend. Jalankan seeder wilayah terlebih dahulu.`,
@@ -108,10 +111,19 @@ export function formatCitySyncError(
       'Too many sync requests (rate limit). Please wait 1 minute before trying again.',
     )
   }
-  if (status === 502 || status === 503 || status === 504) {
+  if (
+    status === 503 &&
+    (code === 'unavailable' || code === 'dependency_unavailable')
+  ) {
     return tx(
       'Server upstream OpenStreetMap Overpass sedang sibuk atau gagal merespons (503). Silakan coba beberapa saat lagi.',
       'Upstream OpenStreetMap Overpass server is busy or failed to respond (503). Please try again shortly.',
+    )
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return tx(
+      `Backend API (${apiBase}) sedang tidak dapat dijangkau (${status} Bad Gateway). Pastikan service/container backend aktif.`,
+      `Backend API (${apiBase}) is unreachable (${status} Bad Gateway). Please ensure the backend service/container is running.`,
     )
   }
 

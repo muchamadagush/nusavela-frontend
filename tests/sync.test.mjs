@@ -50,7 +50,7 @@ test('evaluateCitySyncResult distinguishes success vs 0-result warning', () => {
   assert.ok(cachedFeedback.text.includes('12 tempat aktif'))
 })
 
-test('formatCitySyncError reports 503 upstream failures and timeouts clearly', () => {
+test('formatCitySyncError distinguishes nginx 502 backend down vs Axum 503 upstream failures', () => {
   const timeoutErr = new Error('The operation was aborted due to timeout')
   timeoutErr.name = 'TimeoutError'
   assert.ok(
@@ -59,12 +59,23 @@ test('formatCitySyncError reports 503 upstream failures and timeouts clearly', (
     ),
   )
 
-  const upstreamErr = { status: 503, message: 'Service unavailable' }
+  const upstreamErr = { status: 503, code: 'unavailable', message: 'Service unavailable' }
   assert.ok(
     formatCitySyncError(upstreamErr, 'Kota Batam', 'Kota Batam', 'http://localhost:8080', txId).includes(
-      '503',
+      'Overpass',
     ),
   )
+
+  const badGatewayErr = { status: 502, message: 'API tidak tersedia (502)' }
+  const badGatewayMsg = formatCitySyncError(
+    badGatewayErr,
+    'Kabupaten Jombang',
+    'Kabupaten Jombang',
+    'https://api-dev.nusavela.com',
+    txId,
+  )
+  assert.ok(badGatewayMsg.includes('502 Bad Gateway'))
+  assert.ok(badGatewayMsg.includes('https://api-dev.nusavela.com'))
 
   const rateLimitErr = { status: 429, message: 'Too many requests' }
   assert.ok(
