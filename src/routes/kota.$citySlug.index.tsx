@@ -1,9 +1,14 @@
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
-import { api, ApiError, API_BASE, categories, city, cacheHeaders, seo, placeSchema } from '../lib/api'
+import { useEffect, useRef, useState } from 'react'
+import { api, API_BASE, categories, city, cacheHeaders, seo, placeSchema } from '../lib/api'
 import { formatTimezoneLabel } from '../lib/format'
 import { localizeCategoryName, localizeCityName, useI18n } from '../lib/i18n'
 import { syncCityFromPublicApi } from '../lib/monetization'
+import {
+  evaluateCitySyncResult,
+  formatCitySyncError,
+  type SyncFeedback,
+} from '../lib/sync'
 import {
   CATEGORY_META,
   getCityRegion,
@@ -112,96 +117,59 @@ function Dashboard() {
   const displayCityName = localizeCityName(d.city.name, locale)
 
   const [syncBusy, setSyncBusy] = useState(false)
-  const [syncMessage, setSyncMessage] = useState('')
+  const [syncFeedback, setSyncFeedback] = useState<SyncFeedback | null>(null)
+  const autoSyncedSlugsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
-    setSyncMessage('')
-    if (!d.needsAutoSync) return
+    setSyncFeedback(null)
+  }, [d.city.slug])
+
+  useEffect(() => {
+    if (!d.needsAutoSync || autoSyncedSlugsRef.current.has(d.city.slug)) return
+    autoSyncedSlugsRef.current.add(d.city.slug)
     let cancelled = false
     setSyncBusy(true)
     syncCityFromPublicApi(d.city.slug)
       .then(res => {
         if (cancelled) return
-        if (res.synced_from_overpass > 0) {
-          setSyncMessage(
-            tx(
-              `✓ Otomatis menyinkronkan ${res.synced_from_overpass} tempat dari OpenStreetMap Overpass & Wikipedia API.`,
-              `✓ Automatically synced ${res.synced_from_overpass} places from OpenStreetMap Overpass & Wikipedia API.`,
-            ),
-          )
+        const feedback = evaluateCitySyncResult(res, displayCityName, tx)
+        setSyncFeedback(feedback)
+        if (feedback.shouldInvalidate) {
           void router.invalidate()
         }
       })
-      .catch(() => {})
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setSyncFeedback({
+          tone: 'error',
+          shouldInvalidate: false,
+          text: formatCitySyncError(err, d.city.name, displayCityName, API_BASE, tx),
+        })
+      })
       .finally(() => {
         if (!cancelled) setSyncBusy(false)
       })
     return () => {
       cancelled = true
     }
-  }, [d.city.slug, d.needsAutoSync])
+  }, [d.city.slug, d.city.name, d.needsAutoSync, displayCityName, router, tx])
 
   async function handleManualSync() {
     setSyncBusy(true)
-    setSyncMessage('')
+    setSyncFeedback(null)
     try {
       const res = await syncCityFromPublicApi(d.city.slug)
-      setSyncMessage(
-        tx(
-          `✓ Berhasil menyinkronkan ${res.synced_from_overpass} titik lokasi (Total aktif di ${displayCityName}: ${res.total_active_places} tempat).`,
-          `✓ Successfully synced ${res.synced_from_overpass} POIs (Total active in ${displayCityName}: ${res.total_active_places} places).`,
-        ),
-      )
-      await router.invalidate()
-    } catch (err: unknown) {
-      if (
-        err instanceof Error &&
-        (err.name === 'TimeoutError' ||
-          err.name === 'AbortError' ||
-          err.message.toLowerCase().includes('timeout') ||
-          err.message.toLowerCase().includes('aborted'))
-      ) {
-        setSyncMessage(
-          tx(
-            'Waktu sinkronisasi habis (server publik OpenStreetMap Overpass sedang padat). Silakan coba beberapa saat lagi.',
-            'Sync timed out (public OpenStreetMap Overpass server is busy). Please try again shortly.',
-          ),
-        )
-      } else if (err instanceof ApiError && err.status === 404) {
-        setSyncMessage(
-          tx(
-            `Data kota "${d.city.name}" belum terdaftar di database backend. Jalankan seeder wilayah terlebih dahulu.`,
-            `City data for "${displayCityName}" not found in database. Please run wilayah seeder first.`,
-          ),
-        )
-      } else if (err instanceof ApiError && err.status === 429) {
-        setSyncMessage(
-          tx(
-            'Terlalu banyak permintaan sinkronisasi (rate limit). Tunggu 1 menit sebelum mencoba lagi.',
-            'Too many sync requests (rate limit). Please wait 1 minute before trying again.',
-          ),
-        )
-      } else if (
-        err instanceof TypeError ||
-        (err instanceof Error &&
-          (err.message.toLowerCase().includes('failed to fetch') ||
-            err.message.toLowerCase().includes('networkerror') ||
-            err.message.toLowerCase().includes('connection refused')))
-      ) {
-        setSyncMessage(
-          tx(
-            `Tidak dapat terhubung ke Backend API (${API_BASE} offline/unreachable). Pastikan service backend aktif di port tersebut.`,
-            `Cannot connect to Backend API (${API_BASE} offline/unreachable). Please ensure backend service is active on that port.`,
-          ),
-        )
-      } else {
-        setSyncMessage(
-          tx(
-            'Sinkronisasi API publik sedang sibuk atau offline. Silakan coba beberapa saat lagi.',
-            'Public API sync is busy or offline. Please try again shortly.',
-          ),
-        )
+      const feedback = evaluateCitySyncResult(res, displayCityName, tx)
+      setSyncFeedback(feedback)
+      if (feedback.shouldInvalidate) {
+        await router.invalidate()
       }
+    } catch (err: unknown) {
+      setSyncFeedback({
+        tone: 'error',
+        shouldInvalidate: false,
+        text: formatCitySyncError(err, d.city.name, displayCityName, API_BASE, tx),
+      })
     } finally {
       setSyncBusy(false)
     }
@@ -261,7 +229,21 @@ function Dashboard() {
               ✦ {tx('Kota Prioritas Nasional', 'National Priority Destination')}
             </span>
           )}
-          {syncMessage && <span>{syncMessage}</span>}
+          {syncFeedback && (
+            <span
+              role={syncFeedback.tone === 'error' ? 'alert' : 'status'}
+              style={{
+                color:
+                  syncFeedback.tone === 'error'
+                    ? '#FCA5A5'
+                    : syncFeedback.tone === 'warning'
+                      ? '#FDE68A'
+                      : '#A7F3D0',
+              }}
+            >
+              {syncFeedback.text}
+            </span>
+          )}
         </div>
       </section>
 
