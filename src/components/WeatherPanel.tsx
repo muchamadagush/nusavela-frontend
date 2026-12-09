@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { safeLink } from '../lib/api'
 import { formatDateTimeId } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 
@@ -7,8 +8,8 @@ export const weatherSchema = z.object({
   description: z.string(),
   observed_at: z.number().int().positive(),
   attribution: z.object({
-    name: z.literal('OpenWeather'),
-    url: z.literal('https://openweathermap.org/'),
+    name: z.string().min(1),
+    url: z.string().url(),
   }),
 })
 
@@ -20,6 +21,7 @@ export function WeatherPanel({
   timezone?: string
 }) {
   const { tx } = useI18n()
+  const sourceHref = weather ? safeLink(weather.attribution.url) : undefined
   return (
     <section className="panel weather-panel">
       <p className="eyebrow">
@@ -41,14 +43,20 @@ export function WeatherPanel({
               {formatDateTimeId(weather.observed_at, timezone)}
             </time>
           </p>
-          <a
-            href={weather.attribution.url}
-            rel="noopener noreferrer"
-            target="_blank"
-            className="weather-source"
-          >
-            {tx('Sumber: OpenWeather', 'Source: OpenWeather')} ↗
-          </a>
+          {sourceHref ? (
+            <a
+              href={sourceHref}
+              rel="noopener noreferrer"
+              target="_blank"
+              className="weather-source"
+            >
+              {tx('Sumber:', 'Source:')} {weather.attribution.name} ↗
+            </a>
+          ) : (
+            <span className="weather-source">
+              {tx('Sumber:', 'Source:')} {weather.attribution.name}
+            </span>
+          )}
         </div>
       ) : (
         <p role="status" className="muted">
